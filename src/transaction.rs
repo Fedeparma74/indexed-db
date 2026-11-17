@@ -186,6 +186,6 @@ pub(crate) async fn transaction_request(req: IdbRequest) -> Result<JsValue, JsVa
                 .expect("Failed retrieving the result of successful IDBRequest");
             Ok(result)
         }
-        Err(evt) => Err(err_from_event(evt).into()),
+        Err(evt) => Err(err_from_event(evt)),
     }
 }

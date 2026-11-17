@@ -2,9 +2,9 @@ use futures_channel::oneshot;
 use futures_util::future::{self, Either};
 use std::ops::{Bound, RangeBounds};
 use web_sys::{
-    js_sys::{Array, Function, JsString, Number, TypeError},
+    js_sys::{Array, Error as JsError, Function, JsString, Number, TypeError},
     wasm_bindgen::{closure::Closure, JsCast, JsValue},
-    DomException, IdbKeyRange, IdbRequest,
+    IdbKeyRange, IdbRequest,
 };
 
 pub(crate) async fn non_transaction_request(
@@ -53,25 +53,22 @@ pub(crate) fn str_slice_to_array(s: &[&str]) -> Array {
     res
 }
 
-pub(crate) fn err_from_event(evt: web_sys::Event) -> DomException {
+pub(crate) fn err_from_event(evt: web_sys::Event) -> JsValue {
     evt.prevent_default(); // Avoid the transaction aborting upon an error
     let idb_request = evt
         .target()
-        .expect("Trying to parse indexed_db::Error from an event that has no target")
-        .dyn_into::<web_sys::IdbRequest>()
-        .expect("Trying to parse indexed_db::Error from an event that is not from an IDBRequest");
-    idb_request
-        .error()
-        .expect("Failed to retrieve the error from the IDBRequest that called on_error")
-        .expect("IDBRequest::error did not return a DOMException")
+        .and_then(|target| target.dyn_into::<web_sys::IdbRequest>().ok());
+    match idb_request.map(|req| req.error()) {
+        Some(Ok(Some(err))) => err.into(),
+        Some(Err(err)) => err,
+        _ => JsError::new("The request failed without a DOMException").into(),
+    }
 }
 
 pub(crate) fn map_add_err<Err>(err: JsValue) -> crate::Error<Err> {
     match error_name!(&err) {
         Some("ReadOnlyError") => crate::Error::ReadOnly,
-        Some("TransactionInactiveError") => {
-            panic!("Tried adding to an ObjectStore while the transaction was inactive")
-        }
+        Some("TransactionInactiveError") => crate::Error::TransactionInactive,
         Some("DataError") => crate::Error::InvalidKey,
         Some("InvalidStateError") => crate::Error::ObjectStoreWasRemoved,
         Some("DataCloneError") => crate::Error::FailedClone,
@@ -83,9 +80,7 @@ pub(crate) fn map_add_err<Err>(err: JsValue) -> crate::Error<Err> {
 pub(crate) fn map_clear_err<Err>(err: JsValue) -> crate::Error<Err> {
     match error_name!(&err) {
         Some("ReadOnlyError") => crate::Error::ReadOnly,
-        Some("TransactionInactiveError") => {
-            panic!("Tried clearing an ObjectStore while the transaction was inactive")
-        }
+        Some("TransactionInactiveError") => crate::Error::TransactionInactive,
         _ => crate::Error::from_js_value(err),
     }
 }
@@ -104,9 +99,7 @@ pub(crate) fn map_count_res(res: JsValue) -> usize {
 pub(crate) fn map_count_err<Err>(err: JsValue) -> crate::Error<Err> {
     match error_name!(&err) {
         Some("InvalidStateError") => crate::Error::ObjectStoreWasRemoved,
-        Some("TransactionInactiveError") => {
-            panic!("Tried counting in an ObjectStore while the transaction was inactive")
-        }
+        Some("TransactionInactiveError") => crate::Error::TransactionInactive,
         Some("DataError") => crate::Error::InvalidKey,
         _ => crate::Error::from_js_value(err),
     }
@@ -116,9 +109,7 @@ pub(crate) fn map_delete_err<Err>(err: JsValue) -> crate::Error<Err> {
     match error_name!(&err) {
         Some("ReadOnlyError") => crate::Error::ReadOnly,
         Some("InvalidStateError") => crate::Error::ObjectStoreWasRemoved,
-        Some("TransactionInactiveError") => {
-            panic!("Tried deleting from an ObjectStore while the transaction was inactive")
-        }
+        Some("TransactionInactiveError") => crate::Error::TransactionInactive,
         Some("DataError") => crate::Error::InvalidKey,
         _ => crate::Error::from_js_value(err),
     }
@@ -127,9 +118,7 @@ pub(crate) fn map_delete_err<Err>(err: JsValue) -> crate::Error<Err> {
 pub(crate) fn map_get_err<Err>(err: JsValue) -> crate::Error<Err> {
     match error_name!(&err) {
         Some("InvalidStateError") => crate::Error::ObjectStoreWasRemoved,
-        Some("TransactionInactiveError") => {
-            panic!("Tried getting from an ObjectStore while the transaction was inactive")
-        }
+        Some("TransactionInactiveError") => crate::Error::TransactionInactive,
         Some("DataError") => crate::Error::InvalidKey,
         _ => crate::Error::from_js_value(err),
     }
@@ -138,9 +127,7 @@ pub(crate) fn map_get_err<Err>(err: JsValue) -> crate::Error<Err> {
 pub(crate) fn map_open_cursor_err<Err>(err: JsValue) -> crate::Error<Err> {
     match error_name!(&err) {
         Some("InvalidStateError") => crate::Error::ObjectStoreWasRemoved,
-        Some("TransactionInactiveError") => {
-            panic!("Tried opening a Cursor on an ObjectStore while the transaction was inactive")
-        }
+        Some("TransactionInactiveError") => crate::Error::TransactionInactive,
         Some("DataError") => crate::Error::InvalidKey,
         _ => crate::Error::from_js_value(err),
     }
@@ -149,9 +136,7 @@ pub(crate) fn map_open_cursor_err<Err>(err: JsValue) -> crate::Error<Err> {
 pub(crate) fn map_cursor_advance_err<Err>(err: JsValue) -> crate::Error<Err> {
     match error_name!(&err) {
         Some("InvalidStateError") => crate::Error::CursorCompleted,
-        Some("TransactionInactiveError") => {
-            panic!("Tried advancing a Cursor on an ObjectStore while the transaction was inactive")
-        }
+        Some("TransactionInactiveError") => crate::Error::TransactionInactive,
         None if err.has_type::<TypeError>() => crate::Error::InvalidArgument,
         _ => crate::Error::from_js_value(err),
     }
@@ -160,9 +145,7 @@ pub(crate) fn map_cursor_advance_err<Err>(err: JsValue) -> crate::Error<Err> {
 pub(crate) fn map_cursor_advance_until_err<Err>(err: JsValue) -> crate::Error<Err> {
     match error_name!(&err) {
         Some("InvalidStateError") => crate::Error::CursorCompleted,
-        Some("TransactionInactiveError") => {
-            panic!("Tried advancing a Cursor on an ObjectStore while the transaction was inactive")
-        }
+        Some("TransactionInactiveError") => crate::Error::TransactionInactive,
         Some("DataError") => crate::Error::InvalidKey,
         _ => crate::Error::from_js_value(err),
     }
@@ -171,9 +154,7 @@ pub(crate) fn map_cursor_advance_until_err<Err>(err: JsValue) -> crate::Error<Er
 pub(crate) fn map_cursor_advance_until_primary_key_err<Err>(err: JsValue) -> crate::Error<Err> {
     match error_name!(&err) {
         Some("InvalidStateError") => crate::Error::CursorCompleted,
-        Some("TransactionInactiveError") => {
-            panic!("Tried advancing a Cursor on an ObjectStore while the transaction was inactive")
-        }
+        Some("TransactionInactiveError") => crate::Error::TransactionInactive,
         Some("DataError") => crate::Error::InvalidKey,
         Some("InvalidAccessError") => crate::Error::InvalidArgument,
         _ => crate::Error::from_js_value(err),
@@ -183,9 +164,7 @@ pub(crate) fn map_cursor_advance_until_primary_key_err<Err>(err: JsValue) -> cra
 pub(crate) fn map_cursor_delete_err<Err>(err: JsValue) -> crate::Error<Err> {
     match error_name!(&err) {
         Some("InvalidStateError") => crate::Error::CursorCompleted,
-        Some("TransactionInactiveError") => {
-            panic!("Tried advancing a Cursor on an ObjectStore while the transaction was inactive")
-        }
+        Some("TransactionInactiveError") => crate::Error::TransactionInactive,
         Some("ReadOnlyError") => crate::Error::ReadOnly,
         _ => crate::Error::from_js_value(err),
     }
@@ -194,9 +173,7 @@ pub(crate) fn map_cursor_delete_err<Err>(err: JsValue) -> crate::Error<Err> {
 pub(crate) fn map_cursor_update_err<Err>(err: JsValue) -> crate::Error<Err> {
     match error_name!(&err) {
         Some("InvalidStateError") => crate::Error::CursorCompleted,
-        Some("TransactionInactiveError") => {
-            panic!("Tried advancing a Cursor on an ObjectStore while the transaction was inactive")
-        }
+        Some("TransactionInactiveError") => crate::Error::TransactionInactive,
         Some("ReadOnlyError") => crate::Error::ReadOnly,
         Some("DataError") => crate::Error::InvalidKey,
         Some("DataCloneError") => crate::Error::FailedClone,

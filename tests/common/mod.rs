@@ -512,3 +512,36 @@ async fn borrowing_transaction() {
         .await
         .unwrap();
 }
+
+#[wasm_bindgen_test]
+async fn store_of_a_finished_transaction_is_inactive() {
+    let factory = Factory::get().unwrap();
+
+    let db = factory
+        .open::<()>("finished_transaction", 1, async move |evt| {
+            evt.build_object_store("data").create()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let data = db
+        .transaction(&["data"])
+        .run::<_, ()>(async move |t| t.object_store("data"))
+        .await
+        .unwrap();
+
+    // This request completes in a later task, by when the first transaction has finished
+    db.transaction(&["data"])
+        .run::<_, ()>(async move |t| {
+            t.object_store("data")?.count().await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        data.get(&JsString::from("key")).await,
+        Err(Error::TransactionInactive)
+    ));
+}

@@ -266,9 +266,12 @@ impl<Err> VersionChangeEvent<Err> {
     ///
     /// Internally, this uses [`IDBDatabase::deleteObjectStore`](https://developer.mozilla.org/en-US/docs/Web/API/IDBDatabase/deleteObjectStore).
     pub fn delete_object_store(&self, name: &str) -> crate::Result<(), Err> {
-        self.db.as_sys().delete_object_store(name).map_err(|err| match error_name!(&err) {
+        self.db
+            .as_sys()
+            .delete_object_store(name)
+            .map_err(|err| match error_name!(&err) {
                 Some("InvalidStateError") => crate::Error::InvalidCall,
-                Some("TransactionInactiveError") => panic!("Tried to delete an object store with the `versionchange` transaction having already aborted"),
+                Some("TransactionInactiveError") => crate::Error::TransactionInactive,
                 Some("NotFoundError") => crate::Error::DoesNotExist,
                 _ => crate::Error::from_js_value(err),
             })
@@ -297,15 +300,13 @@ impl<'a, Err> ObjectStoreBuilder<'a, Err> {
     pub fn create(self) -> crate::Result<ObjectStore<Err>, Err> {
         self.db
             .create_object_store_with_optional_parameters(self.name, &self.options)
-            .map_err(
-                |err| match error_name!(&err) {
-                    Some("InvalidStateError") => crate::Error::InvalidCall,
-                    Some("TransactionInactiveError") => panic!("Tried to create an object store with the `versionchange` transaction having already aborted"),
-                    Some("ConstraintError") => crate::Error::AlreadyExists,
-                    Some("InvalidAccessError") => crate::Error::InvalidArgument,
-                    _ => crate::Error::from_js_value(err),
-                },
-            )
+            .map_err(|err| match error_name!(&err) {
+                Some("InvalidStateError") => crate::Error::InvalidCall,
+                Some("TransactionInactiveError") => crate::Error::TransactionInactive,
+                Some("ConstraintError") => crate::Error::AlreadyExists,
+                Some("InvalidAccessError") => crate::Error::InvalidArgument,
+                _ => crate::Error::from_js_value(err),
+            })
             .map(ObjectStore::from_sys)
     }
 
