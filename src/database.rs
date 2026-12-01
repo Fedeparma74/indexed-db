@@ -1,5 +1,18 @@
 use crate::transaction::TransactionBuilder;
-use web_sys::IdbDatabase;
+use web_sys::{
+    wasm_bindgen::{closure::Closure, JsCast},
+    Event, IdbDatabase,
+};
+
+thread_local! {
+    /// The `versionchange` handler [`Database::close_on_version_change`] sets: one per thread, shared by
+    /// every connection it is set on, closing the connection the event is fired at.
+    static CLOSE_ON_VERSION_CHANGE: Closure<dyn FnMut(Event)> = Closure::new(|event: Event| {
+        if let Some(db) = event.target().and_then(|target| target.dyn_into::<IdbDatabase>().ok()) {
+            db.close();
+        }
+    });
+}
 
 /// Wrapper for [`IDBDatabase`](https://developer.mozilla.org/en-US/docs/Web/API/IDBDatabase)
 ///
@@ -119,5 +132,21 @@ impl Database {
     /// Internally, this uses [`IDBDatabase::close`](https://developer.mozilla.org/en-US/docs/Web/API/IDBDatabase/close).
     pub fn close(&self) {
         self.sys.close();
+    }
+
+    /// Closes this connection as soon as another one asks to upgrade or delete the database, so that
+    /// request does not wait for this connection. A transaction already under way on this connection
+    /// completes first; a transaction asked of it afterwards fails, and the database has to be opened
+    /// again to go on.
+    ///
+    /// Without it, a connection left open by a holder that is gone holds every later upgrade and
+    /// deletion of the database until the page closes.
+    ///
+    /// Internally, this sets [`IDBDatabase.onversionchange`](https://developer.mozilla.org/en-US/docs/Web/API/IDBDatabase/versionchange_event).
+    pub fn close_on_version_change(&self) {
+        CLOSE_ON_VERSION_CHANGE.with(|close| {
+            self.sys
+                .set_onversionchange(Some(close.as_ref().unchecked_ref()))
+        });
     }
 }
