@@ -2,8 +2,9 @@ use crate::{
     utils::{err_from_event, str_slice_to_array},
     ObjectStore,
 };
+use futures_channel::oneshot;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     future::Future,
     marker::PhantomData,
     pin::Pin,
@@ -11,7 +12,7 @@ use std::{
     task::{Context, Poll},
 };
 use web_sys::{
-    wasm_bindgen::{JsCast, JsValue},
+    wasm_bindgen::{closure::Closure, JsCast, JsValue},
     IdbDatabase, IdbRequest, IdbTransaction, IdbTransactionMode,
 };
 
@@ -117,10 +118,11 @@ impl TransactionBuilder {
                 Some("InvalidAccessError") => crate::Error::InvalidArgument,
                 _ => crate::Error::from_js_value(err),
             })?;
+        let end = TransactionEnd::watch(&t);
         let result = RefCell::new(None);
         let result = &result;
         let (finished_tx, finished_rx) = futures_channel::oneshot::channel();
-        unsafe_jar::extend_lifetime_to_scope_and_run(
+        let ret = unsafe_jar::extend_lifetime_to_scope_and_run(
             Box::new(move |()| {
                 RunnableTransaction::new(
                     t.clone(),
@@ -144,7 +146,71 @@ impl TransactionBuilder {
                 }
             },
         )
-        .await
+        .await?;
+        // A transaction whose requests all succeeded can still abort when the
+        // browser commits it, eg. on a full quota: its result is returned only
+        // once it has committed.
+        end.committed().await?;
+        Ok(ret)
+    }
+}
+
+/// The end of a transaction, as its `complete` and `abort` events report it
+///
+/// The event handlers are removed when this is dropped, so that the browser
+/// never calls them once they are gone.
+struct TransactionEnd {
+    transaction: IdbTransaction,
+    ended: oneshot::Receiver<bool>,
+    _on_complete: Closure<dyn FnMut()>,
+    _on_abort: Closure<dyn FnMut()>,
+}
+
+impl TransactionEnd {
+    /// Listens for the end of `transaction`, which must not have ended yet.
+    fn watch(transaction: &IdbTransaction) -> TransactionEnd {
+        let (sender, ended) = oneshot::channel();
+        let sender = Rc::new(Cell::new(Some(sender)));
+        let on_complete = Closure::once({
+            let sender = sender.clone();
+            move || {
+                if let Some(sender) = sender.take() {
+                    let _ = sender.send(true);
+                }
+            }
+        });
+        let on_abort = Closure::once(move || {
+            if let Some(sender) = sender.take() {
+                let _ = sender.send(false);
+            }
+        });
+        transaction.set_oncomplete(Some(on_complete.as_ref().unchecked_ref()));
+        transaction.set_onabort(Some(on_abort.as_ref().unchecked_ref()));
+        TransactionEnd {
+            transaction: transaction.clone(),
+            ended,
+            _on_complete: on_complete,
+            _on_abort: on_abort,
+        }
+    }
+
+    /// Waits for the transaction to end: `Ok` once it has committed, or the
+    /// error it was aborted with.
+    async fn committed<Err>(mut self) -> crate::Result<(), Err> {
+        match (&mut self.ended).await {
+            Ok(true) => Ok(()),
+            _ => Err(match self.transaction.error() {
+                Some(err) => crate::Error::from_dom_exception(err),
+                None => crate::Error::TransactionAborted,
+            }),
+        }
+    }
+}
+
+impl Drop for TransactionEnd {
+    fn drop(&mut self) {
+        self.transaction.set_oncomplete(None);
+        self.transaction.set_onabort(None);
     }
 }
 
@@ -187,5 +253,55 @@ pub(crate) async fn transaction_request(req: IdbRequest) -> Result<JsValue, JsVa
             Ok(result)
         }
         Err(evt) => Err(err_from_event(evt)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Error, Factory};
+    use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
+    use web_sys::js_sys::JsString;
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    #[wasm_bindgen_test]
+    async fn a_transaction_aborted_after_its_last_request_fails_to_run() {
+        const DATABASE_NAME: &str = "a_transaction_aborted_after_its_last_request_fails_to_run";
+
+        let factory = Factory::get().unwrap();
+        factory.delete_database(DATABASE_NAME).await.unwrap();
+        let db = factory
+            .open::<()>(DATABASE_NAME, 1, async move |evt| {
+                evt.build_object_store("objects").create()?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let outcome = db
+            .transaction(&["objects"])
+            .rw()
+            .run::<_, ()>(async move |t| {
+                t.object_store("objects")?
+                    .put_kv(&JsString::from("key"), &JsString::from("value"))
+                    .await?;
+                // Every request succeeded, and the transaction aborts as it ends.
+                t.as_sys().abort().unwrap();
+                Ok(())
+            })
+            .await;
+        assert!(
+            matches!(outcome, Err(Error::TransactionAborted)),
+            "{outcome:?}"
+        );
+
+        let stored = db
+            .transaction(&["objects"])
+            .run::<_, ()>(async move |t| {
+                t.object_store("objects")?.get(&JsString::from("key")).await
+            })
+            .await
+            .unwrap();
+        assert!(stored.is_none(), "{stored:?}");
     }
 }
