@@ -92,6 +92,10 @@ impl TransactionBuilder {
     /// If `transaction` returns an `Ok` value, then the transaction will be committed. If it
     /// returns an `Err` value, then it will be aborted.
     ///
+    /// `run` returns once the browser has committed the transaction. If the transaction aborts
+    /// instead, `run` returns the transaction's error (for example `Error::QuotaExceeded`), even
+    /// when `transaction` returned `Ok`.
+    ///
     /// Note that you should avoid sending requests that you do not await. If you do, it is hard
     /// to say whether the transaction will commit or abort, due to both the IndexedDB and the
     /// `wasm-bindgen` semantics.
